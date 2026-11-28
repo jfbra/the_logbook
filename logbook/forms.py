@@ -473,6 +473,12 @@ class AscentEditForm(forms.ModelForm):
         )
 
 
+class OutdoorAscentEditForm(AscentEditForm):
+    class Meta(AscentEditForm.Meta):
+        model = OutdoorAscent
+        fields = ["date", "discipline", "result", "rests", "climbed_with", "notes"]
+
+
 class RouteEditForm(forms.ModelForm):
     """Edit every attribute of a Route, including moving it to another place.
 

@@ -10,6 +10,7 @@ from .forms import (
     CragForm,
     GymForm,
     IndoorRouteEditForm,
+    OutdoorAscentEditForm,
     OutdoorRouteEditForm,
     PlaceForm,
     RouteEditForm,
@@ -21,7 +22,15 @@ from .forms import (
     route_by_id,
     routes_at,
 )
-from .models import Crag, Gym, IndoorAscent, Place, Session
+from .models import (
+    Ascent,
+    Crag,
+    Gym,
+    IndoorAscent,
+    OutdoorAscent,
+    Place,
+    Session,
+)
 from .weekly import weekly_totals
 
 
@@ -136,11 +145,16 @@ def ascent_form(request: HttpRequest, pk: int) -> HttpResponse:
     return render(request, "logbook/_ascents.html", _ascent_context(session, form))
 
 
-def ascent_edit(request: HttpRequest, pk: int) -> HttpResponse:
-    ascent = get_object_or_404(
-        IndoorAscent.objects.select_related("session", "route__gym"), pk=pk
-    )
-    form = AscentEditForm(
+def _ascent_or_404(ascent_model: type[Ascent], pk: int) -> Ascent:
+    ascents = ascent_model.objects.select_related("session", "route")  # pyright: ignore[reportAttributeAccessIssue]
+    return get_object_or_404(ascents, pk=pk)
+
+
+def _ascent_edit_view(
+    request: HttpRequest, form_class: type[AscentEditForm], pk: int
+) -> HttpResponse:
+    ascent = _ascent_or_404(form_class._meta.model, pk)  # pyright: ignore[reportArgumentType]
+    form = form_class(
         request.POST if request.method == "POST" else None, instance=ascent
     )
     if request.method == "POST" and form.is_valid():
@@ -149,14 +163,30 @@ def ascent_edit(request: HttpRequest, pk: int) -> HttpResponse:
     return render(request, "logbook/ascent_form.html", {"form": form, "ascent": ascent})
 
 
-def ascent_delete(request: HttpRequest, pk: int) -> HttpResponse:
-    ascent = get_object_or_404(
-        IndoorAscent.objects.select_related("session", "route__gym"), pk=pk
-    )
+def _ascent_delete_view(
+    request: HttpRequest, ascent_model: type[Ascent], pk: int
+) -> HttpResponse:
+    ascent = _ascent_or_404(ascent_model, pk)
     if request.method == "POST":
         ascent.delete()
         return redirect("session_detail", pk=ascent.session_id)  # pyright: ignore[reportAttributeAccessIssue]
     return render(request, "logbook/ascent_confirm_delete.html", {"ascent": ascent})
+
+
+def ascent_edit(request: HttpRequest, pk: int) -> HttpResponse:
+    return _ascent_edit_view(request, AscentEditForm, pk)
+
+
+def ascent_delete(request: HttpRequest, pk: int) -> HttpResponse:
+    return _ascent_delete_view(request, IndoorAscent, pk)
+
+
+def outdoor_ascent_edit(request: HttpRequest, pk: int) -> HttpResponse:
+    return _ascent_edit_view(request, OutdoorAscentEditForm, pk)
+
+
+def outdoor_ascent_delete(request: HttpRequest, pk: int) -> HttpResponse:
+    return _ascent_delete_view(request, OutdoorAscent, pk)
 
 
 def _route_form_view(

@@ -11,7 +11,7 @@
   </div>
   {% if sessions %}
     <table>
-      <thead><tr><th>Date</th><th>Duration (min)</th><th>Effort</th><th>Gyms</th><th>Ascents</th><th></th></tr></thead>
+      <thead><tr><th>Date</th><th>Duration (min)</th><th>Effort</th><th>Gyms</th><th>Crags</th><th>Ascents</th><th></th></tr></thead>
       <tbody>
       {% for session in sessions %}
         <tr>
@@ -19,6 +19,7 @@
           <td data-label="Duration (min)">{{ session.duration_minutes|default_if_none:"" }}</td>
           <td data-label="Effort">{{ session.effort|default_if_none:"" }}</td>
           <td data-label="Gyms">{{ session.gyms|join:", " }}</td>
+          <td data-label="Crags">{{ session.crags|join:", " }}</td>
           <td data-label="Ascents">{{ session.all_ascents|length }}</td>
           <td><a class="button" href="{% url 'session_detail' session.pk %}">View</a> <a class="button" href="{% url 'session_edit' session.pk %}">Edit</a></td>
         </tr>
