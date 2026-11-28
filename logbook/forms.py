@@ -4,7 +4,7 @@ from typing import ClassVar
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import QuerySet, Value
 from django.db.models.functions import Lower
 from django.urls import reverse
 from django.utils import timezone
@@ -197,15 +197,14 @@ class AscentForm(forms.Form):
             "hx-get": reverse("route_search", args=[session.pk]),
             "hx-trigger": "input changed delay:250ms",
             "hx-target": "#route-matches",
+            # Keep the container: the form's own outerHTML swap is inherited.
+            "hx-swap": "innerHTML",
             "hx-include": f"#id_kind, #id_{self.place_name}, #id_name",
         }
         self.fields["name"].widget.attrs.update(search)
         self.fields[self.place_name].widget.attrs.update(search)
         self.fields["grade"].choices = grade_choices(  # pyright: ignore[reportAttributeAccessIssue]
-            # A blank form shows the first Route type, so list its grades.
-            self.data.get("route_type", "")
-            if self.is_bound
-            else self.route_type_choices[0][0],
+            self.data.get("route_type", "") if self.is_bound else "",
             self.data.get("grade_system", "") if self.is_bound else "",
         )
         for trigger in ("route_type", "grade_system"):
@@ -223,6 +222,7 @@ class AscentForm(forms.Form):
         if chosen:
             self._choose(chosen)
         if not self.is_bound:
+            self._set_blank_defaults()
             self._default_to_last_ascent()
         self._narrow()
 
@@ -240,6 +240,9 @@ class AscentForm(forms.Form):
             RouteType(route.route_type)
         ]
         self.fields["discipline"].choices = discipline_choices(allowed)  # pyright: ignore[reportAttributeAccessIssue]
+
+    def _set_blank_defaults(self) -> None:
+        """Starting values for when there is no earlier Ascent of this kind."""
 
     def _default_to_last_ascent(self) -> None:
         """Start from the last Ascent of this kind, preferring this Session's."""
@@ -275,14 +278,19 @@ class AscentForm(forms.Form):
         """Refuse a duplicate Route, choosing the existing one for a second try."""
         data = self.data.copy()  # pyright: ignore[reportAttributeAccessIssue]
         data["route"] = str(route.pk)
-        self.data = data
         self._choose(route)
-        self._narrow()
-        self.add_error(
-            None,
+        message = (
             f"{route.name} ({route.grade}) already exists at {route.place}. "  # pyright: ignore[reportAttributeAccessIssue]
-            "It is now chosen: check the Ascent and add it again.",
+            "It is now chosen: check the Ascent and add it again."
         )
+        choices = self.fields["discipline"].choices  # pyright: ignore[reportAttributeAccessIssue]
+        if data.get("discipline") not in dict(choices):
+            self.fields["discipline"].choices = [("", "---------"), *choices]  # pyright: ignore[reportAttributeAccessIssue]
+            data["discipline"] = data["result"] = ""
+            message += " Choose the Discipline and Result again."
+        self.data = data
+        self._narrow()
+        self.add_error(None, message)
 
     def _new_route(self, cleaned: dict) -> Route | None:
         """The unsaved Route described by the form, or None after adding errors."""
@@ -382,11 +390,19 @@ class OutdoorAscentForm(AscentForm):
 
     climbed_with = forms.CharField(max_length=200, required=False)
 
+    def _set_blank_defaults(self) -> None:
+        """Make the Discipline and grades match the Route type first shown."""
+        if self.chosen:
+            return
+        route_type = RouteType(self.route_type_choices[0][0])
+        allowed = self.ascent_model.disciplines_by_route_type[route_type]
+        self.fields["discipline"].initial = allowed[0]
+        self.fields["grade"].choices = grade_choices(route_type)  # pyright: ignore[reportAttributeAccessIssue]
+
     def existing_route(self, place_name: str, name: str) -> Route | None:
         return (
-            OutdoorRoute.objects.filter(
-                crag__name__iexact=place_name, name__iexact=name
-            )
+            OutdoorRoute.objects.alias(key=Lower("name"))
+            .filter(crag__name__iexact=place_name, key=Lower(Value(name)))
             .select_related("crag")
             .first()
         )

@@ -429,11 +429,45 @@ def test_a_crag_with_routes_cannot_be_deleted(signed_in_client: Client, session:
     assert Crag.objects.exists()
 
 
+def test_a_blank_outdoor_form_starts_with_a_matching_type_discipline_and_grades(
+    signed_in_client: Client, session: int
+):
+    html = page(signed_in_client, f"/sessions/{session}/ascents/form/?kind=outdoor")
+
+    assert '<option value="sport" selected>' in html
+    assert options(html, "grade")[:3] == ["1", "2", "3"]
+    assert "redpoint" in options(html, "result")
+
+
 @pytest.mark.parametrize("kind", ["indoor", "outdoor"])
-def test_a_blank_form_lists_the_grades_of_the_type_it_shows(
+def test_the_search_keeps_its_results_container(
     signed_in_client: Client, session: int, kind: str
 ):
-    # The first Route type of either kind is roped, so its grades are Ewbank.
     html = page(signed_in_client, f"/sessions/{session}/ascents/form/?kind={kind}")
 
-    assert options(html, "grade")[:3] == ["1", "2", "3"]
+    for field in [f'name="{"gym" if kind == "indoor" else "crag"}"', 'name="name"']:
+        match = re.search(rf"<input[^>]*{field}[^>]*>", html)
+        assert match and 'hx-swap="innerHTML"' in match[0], field
+
+
+def test_a_duplicate_with_an_unsuitable_discipline_must_be_chosen_again(
+    signed_in_client: Client, session: int
+):
+    add(signed_in_client, session, route_type="trad", grade="15")
+
+    response = add(signed_in_client, session, route_type="boulder", result="dab")
+    html = response.content.decode()
+
+    assert response.status_code == 422
+    assert "Choose the Discipline and Result again" in html
+    assert '<option value="" selected>' in html
+    assert options(html, "result") == []
+    assert OutdoorAscent.objects.count() == 1
+
+
+def test_a_name_differing_only_by_unusual_case_is_not_a_server_error(
+    signed_in_client: Client, session: int
+):
+    add(signed_in_client, session, name="\u0130ncir")
+
+    assert add(signed_in_client, session, name="incir").status_code in (302, 422)
