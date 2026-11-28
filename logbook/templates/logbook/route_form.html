@@ -7,7 +7,7 @@
     {{ form.as_p }}
     <div class="actions">
       <button class="primary" type="submit">Save</button>
-      <a class="button" href="{% url 'gym_list' %}">Cancel</a>
+      <a class="button" href="{{ list_url }}">Cancel</a>
     </div>
   </form>
 {% endblock %}

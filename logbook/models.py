@@ -337,11 +337,31 @@ class IndoorRoute(Route):
             raise ValidationError(errors)
 
 
+class Aspect(models.TextChoices):
+    """The way a Route faces."""
+
+    NORTH = "N", "N"
+    NORTH_EAST = "NE", "NE"
+    EAST = "E", "E"
+    SOUTH_EAST = "SE", "SE"
+    SOUTH = "S", "S"
+    SOUTH_WEST = "SW", "SW"
+    WEST = "W", "W"
+    NORTH_WEST = "NW", "NW"
+
+
 class OutdoorRoute(Route):
     """A Route at a Crag. Its name is unique within the Crag, ignoring case."""
 
     route_type = models.CharField(max_length=10, choices=OUTDOOR_ROUTE_TYPE_CHOICES)
     crag = models.ForeignKey(Crag, on_delete=models.PROTECT, related_name="routes")
+    first_ascensionist = models.CharField(max_length=200, blank=True)
+    # When only the year is known, 1 January of that year.
+    first_ascent_date = models.DateField(null=True, blank=True)
+    aspect = models.CharField(max_length=2, choices=Aspect, blank=True)
+    bolts = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)]
+    )
 
     class Meta(Route.Meta):
         abstract = False
@@ -350,12 +370,26 @@ class OutdoorRoute(Route):
                 Lower("name"),
                 "crag",
                 name="outdoorroute_name_unique_per_crag_ignoring_case",
+                violation_error_message=(
+                    "A Route with this name already exists at this Crag."
+                ),
             )
         ]
 
     @property
     def place(self) -> Crag:
         return self.crag
+
+    def clean(self) -> None:
+        errors: dict[str, str | list[str]] = {}
+        try:
+            super().clean()
+        except ValidationError as error:
+            errors.update(error.message_dict)
+        if self.bolts is not None and self.route_type != RouteType.SPORT:
+            errors["bolts"] = "Bolts only apply to sport Routes."
+        if errors:
+            raise ValidationError(errors)
 
 
 class Ascent(models.Model):

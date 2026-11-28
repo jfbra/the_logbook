@@ -100,6 +100,20 @@ def result_choices(
     return [(r.value, str(r.label)) for r in allowed]
 
 
+def refetch_grades(form: forms.BaseForm) -> None:
+    """Re-fetch the grade options when the Route type or grade system changes."""
+    for trigger in ("route_type", "grade_system"):
+        form.fields[trigger].widget.attrs.update(
+            {
+                "hx-get": reverse("grade_options"),
+                "hx-trigger": "change",
+                "hx-target": "#id_grade",
+                "hx-swap": "innerHTML",
+                "hx-include": "#id_route_type, #id_grade_system",
+            }
+        )
+
+
 def narrow_results(
     form: forms.BaseForm, discipline: str, ascent_model: type[Ascent]
 ) -> None:
@@ -207,16 +221,7 @@ class AscentForm(forms.Form):
             self.data.get("route_type", "") if self.is_bound else "",
             self.data.get("grade_system", "") if self.is_bound else "",
         )
-        for trigger in ("route_type", "grade_system"):
-            self.fields[trigger].widget.attrs.update(
-                {
-                    "hx-get": reverse("grade_options"),
-                    "hx-trigger": "change",
-                    "hx-target": "#id_grade",
-                    "hx-swap": "innerHTML",
-                    "hx-include": "#id_route_type, #id_grade_system",
-                }
-            )
+        refetch_grades(self)
         self.chosen: Route | None = None
         chosen = route or self._route_from_data()
         if chosen:
@@ -469,24 +474,61 @@ class AscentEditForm(forms.ModelForm):
 
 
 class RouteEditForm(forms.ModelForm):
-    """Edit every attribute of an IndoorRoute, including moving it to another Gym.
+    """Edit every attribute of a Route, including moving it to another place.
 
-    Validates through `IndoorRoute.clean`; the type is locked once it has Ascents.
+    Validates through the model's `clean`; the type is locked once it has Ascents.
     """
 
+    # The fields every kind of Route has, in the order shown after the place.
+    SHARED_FIELDS: ClassVar = [
+        "route_type",
+        "grade_system",
+        "grade",
+        "stars",
+        "length_m",
+        "description",
+        "style",
+    ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.locked = bool(self.instance.pk) and self.instance.ascents.exists()  # pyright: ignore[reportAttributeAccessIssue]
+        if self.locked:
+            # Offer only the current type; validation still explains a change.
+            field = self.fields["route_type"]
+            current = (
+                self.instance.route_type,
+                self.instance.get_route_type_display(),  # pyright: ignore[reportAttributeAccessIssue]
+            )
+            field.widget.choices = [current]  # pyright: ignore[reportAttributeAccessIssue]
+            field.help_text = "Locked because this Route has Ascents."
+        self._saved_type = self.instance.route_type
+        # Offer the system's grades; the model still validates what is posted.
+        shown = self.data if self.is_bound else self.initial
+        self.fields["grade"].widget = forms.Select(
+            choices=grade_choices(
+                shown.get("route_type", ""), shown.get("grade_system", "")
+            )
+        )
+        refetch_grades(self)
+
+    def clean_route_type(self) -> str:
+        route_type = self.cleaned_data["route_type"]
+        if self.locked and route_type != self._saved_type:
+            raise ValidationError(
+                "The Route type cannot be changed because this Route has Ascents."
+            )
+        return route_type
+
+
+class IndoorRouteEditForm(RouteEditForm):
     class Meta:
         model = IndoorRoute
         fields = [
             "name",
             "gym",
-            "route_type",
-            "grade_system",
-            "grade",
-            "stars",
-            "length_m",
-            "description",
+            *RouteEditForm.SHARED_FIELDS,
             "setter",
-            "style",
             "hold_colour",
             "date_set",
             "rope_number",
@@ -498,17 +540,26 @@ class RouteEditForm(forms.ModelForm):
             "description": forms.Textarea(attrs={"rows": 3}),
         }
 
-    def clean_route_type(self) -> str:
-        route_type = self.cleaned_data["route_type"]
-        if (
-            self.instance.pk
-            and route_type != self.instance.route_type
-            and self.instance.ascents.exists()  # pyright: ignore[reportAttributeAccessIssue]
-        ):
-            raise ValidationError(
-                "The Route type cannot be changed because this Route has Ascents."
-            )
-        return route_type
+
+class OutdoorRouteEditForm(RouteEditForm):
+    class Meta:
+        model = OutdoorRoute
+        fields = [
+            "name",
+            "crag",
+            *RouteEditForm.SHARED_FIELDS,
+            "first_ascensionist",
+            "first_ascent_date",
+            "aspect",
+            "bolts",
+        ]
+        widgets = {
+            "first_ascent_date": date_input(),
+            "description": forms.Textarea(attrs={"rows": 3}),
+        }
+        help_texts = {
+            "first_ascent_date": "If only the year is known, use 1 January.",
+        }
 
 
 class PlaceForm(forms.ModelForm):
