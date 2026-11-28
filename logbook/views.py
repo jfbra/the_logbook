@@ -1,5 +1,5 @@
 from django.db import IntegrityError
-from django.db.models import Count, ProtectedError, prefetch_related_objects
+from django.db.models import ProtectedError, prefetch_related_objects
 from django.http import HttpRequest, HttpResponse
 from django.views.decorators.http import require_POST
 from django.shortcuts import get_object_or_404, redirect, render
@@ -7,12 +7,13 @@ from django.urls import reverse
 
 from .forms import (
     AscentEditForm,
-    AscentForm,
     CragForm,
     GymForm,
     PlaceForm,
     RouteEditForm,
     SessionForm,
+    ascent_form_class,
+    default_kind,
     grade_choices,
     result_choices,
     route_by_id,
@@ -25,9 +26,9 @@ from .weekly import weekly_totals
 def session_list(request: HttpRequest) -> HttpResponse:
     totals = weekly_totals()
     context = {
-        "sessions": Session.objects.annotate(ascent_count=Count("ascents"))
-        .prefetch_related("ascents__route__gym")
-        .order_by("-date", "-id"),
+        "sessions": Session.objects.prefetch_related(*Session.ASCENT_PREFETCH).order_by(
+            "-date", "-id"
+        ),
         "this_week_minutes": totals.this_week,
         "last_week_minutes": totals.last_week,
     }
@@ -47,8 +48,10 @@ def _session_form_view(
 
 def _ascent_context(session: Session, form) -> dict:
     # Called after any save, so the prefetched Ascents include a new one.
-    prefetch_related_objects([session], "ascents__route__gym")
-    return {"session": session, "form": form or AscentForm(session=session)}
+    prefetch_related_objects([session], *Session.ASCENT_PREFETCH)
+    if form is None:
+        form = ascent_form_class(default_kind(session))(session=session)
+    return {"session": session, "form": form}
 
 
 def session_detail(request: HttpRequest, pk: int) -> HttpResponse:
@@ -61,10 +64,17 @@ def session_detail(request: HttpRequest, pk: int) -> HttpResponse:
 @require_POST
 def ascent_create(request: HttpRequest, pk: int) -> HttpResponse:
     session = get_object_or_404(Session, pk=pk)
-    form = AscentForm(request.POST, session=session)
+    form_class = ascent_form_class(request.POST.get("kind", ""))
+    form = form_class(request.POST, session=session)
     if form.is_valid():
-        form.save()
-        form = None
+        try:
+            form.save()
+            form = None
+        except IntegrityError:
+            # A concurrent request created the Route; validating again offers it.
+            form = form_class(request.POST, session=session)
+            if form.is_valid():
+                raise
     context = _ascent_context(session, form)
     if request.headers.get("HX-Request"):
         return render(request, "logbook/_ascents.html", context)
@@ -88,31 +98,39 @@ def session_delete(request: HttpRequest, pk: int) -> HttpResponse:
     if request.method == "POST":
         session.delete()
         return redirect("session_list")
-    prefetch_related_objects([session], "ascents__route__gym")
-    context = {"session": session, "ascent_count": session.ascents.count()}  # pyright: ignore[reportAttributeAccessIssue]
+    prefetch_related_objects([session], *Session.ASCENT_PREFETCH)
+    context = {"session": session, "ascent_count": len(session.all_ascents)}
     return render(request, "logbook/session_confirm_delete.html", context)
 
 
 def route_search(request: HttpRequest, pk: int) -> HttpResponse:
-    """Candidate Routes at the named Gym, with grade, colour, set date, last result."""
+    """Candidate Routes at the named Gym or Crag, with the last result of each."""
     session = get_object_or_404(Session, pk=pk)
-    gym = request.GET.get("gym", "").strip()
+    form_class = ascent_form_class(request.GET.get("kind", ""))
+    place = request.GET.get(form_class.place_model.__name__.lower(), "").strip()
     query = request.GET.get("name", "").strip()
-    candidates: list[tuple[IndoorRoute, IndoorAscent | None]] = []
-    if gym and query:
-        for route in routes_at(gym, query)[:10]:
-            last = route.ascents.order_by("-date", "-created_at", "-id").first()  # pyright: ignore[reportAttributeAccessIssue]
+    candidates = []
+    if place and query:
+        for route in routes_at(form_class.route_model, place, query)[:10]:
+            last = route.ascents.order_by("-date", "-created_at", "-id").first()
             candidates.append((route, last))
-    context = {"session": session, "candidates": candidates, "query": query}
+    context = {
+        "session": session,
+        "candidates": candidates,
+        "query": query,
+        "kind": form_class.ascent_model.kind,
+        "place_label": form_class.place_model.__name__,
+    }
     return render(request, "logbook/_route_matches.html", context)
 
 
 def ascent_form(request: HttpRequest, pk: int) -> HttpResponse:
-    """The quick-add section with an existing Route chosen (or cleared)."""
+    """The quick-add section for a kind, with an existing Route chosen (or cleared)."""
     session = get_object_or_404(Session, pk=pk)
-    route = route_by_id(request.GET.get("route"))
+    form_class = ascent_form_class(request.GET.get("kind", ""))
+    route = route_by_id(form_class.route_model, request.GET.get("route"))
     date = request.GET.get("date", "")
-    form = AscentForm(session=session, route=route, date=date)
+    form = form_class(session=session, route=route, date=date)
     return render(request, "logbook/_ascents.html", _ascent_context(session, form))
 
 
@@ -237,6 +255,7 @@ def grade_options(request: HttpRequest) -> HttpResponse:
 
 def result_options(request: HttpRequest) -> HttpResponse:
     """The result <option>s for the chosen Discipline."""
-    choices = result_choices(request.GET.get("discipline", ""))
+    form_class = ascent_form_class(request.GET.get("kind", ""))
+    choices = result_choices(request.GET.get("discipline", ""), form_class.ascent_model)
     context = {"choices": choices, "selected": request.GET.get("result", "")}
     return render(request, "logbook/_options.html", context)

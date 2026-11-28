@@ -19,7 +19,7 @@
           <td data-label="Duration (min)">{{ session.duration_minutes|default_if_none:"" }}</td>
           <td data-label="Effort">{{ session.effort|default_if_none:"" }}</td>
           <td data-label="Gyms">{{ session.gyms|join:", " }}</td>
-          <td data-label="Ascents">{{ session.ascent_count }}</td>
+          <td data-label="Ascents">{{ session.all_ascents|length }}</td>
           <td><a class="button" href="{% url 'session_detail' session.pk %}">View</a> <a class="button" href="{% url 'session_edit' session.pk %}">Edit</a></td>
         </tr>
       {% endfor %}

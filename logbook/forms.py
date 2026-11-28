@@ -1,24 +1,31 @@
 import datetime
+from typing import ClassVar
 
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import QuerySet, Value
+from django.db.models.functions import Lower
 from django.urls import reverse
 from django.utils import timezone
 
 from .grades import GRADES_BY_SYSTEM
 from .models import (
-    Crag,
     DEFAULT_GRADE_SYSTEM,
-    DISCIPLINES_BY_ROUTE_TYPE,
+    INDOOR_ROUTE_TYPE_CHOICES,
+    OUTDOOR_ROUTE_TYPE_CHOICES,
+    Ascent,
+    Crag,
     Discipline,
     GradeSystem,
     Gym,
-    INDOOR_ROUTE_TYPE_CHOICES,
     IndoorAscent,
     IndoorRoute,
-    RESULTS_BY_DISCIPLINE,
+    OutdoorAscent,
+    OutdoorRoute,
+    Place,
     Result,
+    Route,
     RouteType,
     Session,
 )
@@ -52,6 +59,27 @@ class SessionForm(forms.ModelForm):
         return cleaned
 
 
+def routes_at(route_model: type[Route], place_name: str, query: str = "") -> QuerySet:
+    """Routes at the named Gym or Crag (ignoring case), name matched ignoring case."""
+    place = "gym" if route_model is IndoorRoute else "crag"
+    return (
+        route_model.objects.filter(  # pyright: ignore[reportAttributeAccessIssue]
+            **{f"{place}__name__iexact": place_name.strip()},
+            name__icontains=query.strip(),
+        )
+        .select_related(place)
+        .order_by(Lower("name"), "pk")
+    )
+
+
+def route_by_id(route_model: type[Route], raw: object) -> Route | None:
+    """The Route with this id, or None for a missing or malformed id."""
+    text = str(raw or "")
+    if not (text.isascii() and text.isdigit()):
+        return None
+    return route_model.objects.filter(pk=int(text)).first()  # pyright: ignore[reportAttributeAccessIssue]
+
+
 def grade_choices(
     route_type: str = "", grade_system: str = ""
 ) -> list[tuple[str, str]]:
@@ -61,16 +89,20 @@ def grade_choices(
     return [("", "---------"), *((g, g) for g in grades)]
 
 
-def result_choices(discipline: str = "") -> list[tuple[str, str]]:
+def result_choices(
+    discipline: str = "", ascent_model: type[Ascent] = IndoorAscent
+) -> list[tuple[str, str]]:
     """The Results that suit a Discipline (none for an unknown one)."""
     try:
-        allowed = RESULTS_BY_DISCIPLINE[Discipline(discipline)]
-    except ValueError:
+        allowed = ascent_model.results_by_discipline[Discipline(discipline)]
+    except KeyError, ValueError:
         return []
     return [(r.value, str(r.label)) for r in allowed]
 
 
-def narrow_results(form: forms.BaseForm, discipline: str) -> None:
+def narrow_results(
+    form: forms.BaseForm, discipline: str, ascent_model: type[Ascent]
+) -> None:
     """Offer only the Results for the Discipline, and re-fetch them when it changes.
 
     Only the rendered options are narrowed; validation still sees every Result so
@@ -79,15 +111,18 @@ def narrow_results(form: forms.BaseForm, discipline: str) -> None:
     choices = dict(form.fields["discipline"].choices)  # pyright: ignore[reportAttributeAccessIssue]
     if discipline not in choices:
         discipline = next(iter(choices), "")
-    shown = result_choices(discipline)
+    shown = result_choices(discipline, ascent_model)
     current = form.initial.get("result") if not form.is_bound else None
     if current and current not in dict(shown):
         # Never silently replace a stored value that no longer fits.
         shown.append((current, str(dict(Result.choices).get(current, current))))
     form.fields["result"].widget.choices = shown  # pyright: ignore[reportAttributeAccessIssue]
+    url = reverse("result_options")
+    if ascent_model.kind != IndoorAscent.kind:
+        url += f"?kind={ascent_model.kind}"
     form.fields["discipline"].widget.attrs.update(
         {
-            "hx-get": reverse("result_options"),
+            "hx-get": url,
             "hx-trigger": "change",
             "hx-target": "#id_result",
             "hx-swap": "innerHTML",
@@ -96,43 +131,33 @@ def narrow_results(form: forms.BaseForm, discipline: str) -> None:
     )
 
 
-def routes_at(gym_name: str, query: str = ""):
-    """IndoorRoutes at the named Gym (ignoring case), name matched ignoring case."""
-    return IndoorRoute.objects.filter(
-        gym__name__iexact=gym_name.strip(), name__icontains=query.strip()
-    ).select_related("gym")
-
-
-def route_by_id(raw: object) -> IndoorRoute | None:
-    """The IndoorRoute with this id, or None for a missing or malformed id."""
-    text = str(raw or "")
-    if not (text.isascii() and text.isdigit()):
-        return None
-    return IndoorRoute.objects.select_related("gym").filter(pk=int(text)).first()
+def discipline_choices(disciplines) -> list[tuple[str, str]]:
+    return [(d.value, str(d.label)) for d in disciplines]
 
 
 class AscentForm(forms.Form):
-    """Quick-add: logs an IndoorAscent of a chosen IndoorRoute, or of a new one.
+    """Quick-add: logs an Ascent of a chosen Route, or of a new one.
 
-    A new Route needs a Gym name (created if unknown), a name, a type and a grade.
-    Names are not unique within a Gym, so a new Route is never matched to an
-    existing one by name: the athlete picks a search match instead.
+    A new Route needs a place name (the Gym or Crag, created if unknown), a name, a
+    type and a grade. Subclasses say which kind of place, Route and Ascent they are.
     """
 
+    place_model: ClassVar[type[Place]]
+    route_model: ClassVar[type[Route]]
+    ascent_model: ClassVar[type[Ascent]]
+    route_type_choices: ClassVar[list[tuple[str, str]]]
+    # Extra Ascent fields beyond the shared ones.
+    extra_ascent_fields: ClassVar[tuple[str, ...]] = ()
+
     route = forms.IntegerField(required=False, widget=forms.HiddenInput)
-    gym = forms.CharField(max_length=200, required=False, label="Gym")
     name = forms.CharField(max_length=200, required=False, label="Route name")
-    route_type = forms.ChoiceField(
-        choices=INDOOR_ROUTE_TYPE_CHOICES,
-        required=False,
-        label="Type",
-    )
+    route_type = forms.ChoiceField(required=False, label="Type")
     grade = forms.ChoiceField(required=False)
     grade_system = forms.ChoiceField(
         choices=[("", "Default for type"), *GradeSystem.choices], required=False
     )
     date = forms.DateField(required=False)
-    discipline = forms.ChoiceField(choices=Discipline.choices)
+    discipline = forms.ChoiceField()
     result = forms.ChoiceField(choices=Result.choices)
     rests = forms.IntegerField(min_value=1, required=False)
     notes = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}), required=False)
@@ -141,12 +166,27 @@ class AscentForm(forms.Form):
         self,
         *args,
         session: Session,
-        route: IndoorRoute | None = None,
+        route: Route | None = None,
         date: str = "",
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self.session = session
+        self.kind = self.ascent_model.kind
+        self.place_name = self.place_model.__name__.lower()
+        self.place_label = self.place_model.__name__
+        self.fields[self.place_name] = forms.CharField(
+            max_length=200, required=False, label=self.place_label
+        )
+        self.fields["route_type"].choices = self.route_type_choices  # pyright: ignore[reportAttributeAccessIssue]
+        every = {
+            d: None
+            for allowed in self.ascent_model.disciplines_by_route_type.values()
+            for d in allowed
+        }
+        self.fields["discipline"].choices = discipline_choices(  # pyright: ignore[reportAttributeAccessIssue]
+            d for d in Discipline if d in every
+        )
         self.fields["date"].widget = date_input(
             min=session.date.isoformat(), max=session.last_date.isoformat()
         )
@@ -157,10 +197,12 @@ class AscentForm(forms.Form):
             "hx-get": reverse("route_search", args=[session.pk]),
             "hx-trigger": "input changed delay:250ms",
             "hx-target": "#route-matches",
-            "hx-include": "#id_gym, #id_name",
+            # Keep the container: the form's own outerHTML swap is inherited.
+            "hx-swap": "innerHTML",
+            "hx-include": f"#id_kind, #id_{self.place_name}, #id_name",
         }
         self.fields["name"].widget.attrs.update(search)
-        self.fields["gym"].widget.attrs.update(search)
+        self.fields[self.place_name].widget.attrs.update(search)
         self.fields["grade"].choices = grade_choices(  # pyright: ignore[reportAttributeAccessIssue]
             self.data.get("route_type", "") if self.is_bound else "",
             self.data.get("grade_system", "") if self.is_bound else "",
@@ -175,93 +217,222 @@ class AscentForm(forms.Form):
                     "hx-include": "#id_route_type, #id_grade_system",
                 }
             )
-        self.chosen: IndoorRoute | None = route or self._route_from_data()
-        if self.chosen:
-            # The chosen Route already has its grade; ignore any stale posted value.
-            self.fields["grade"] = forms.CharField(required=False)
-            self.fields["route"].initial = self.chosen.pk
-            allowed = DISCIPLINES_BY_ROUTE_TYPE[RouteType(self.chosen.route_type)]
-            self.fields["discipline"].choices = [(d.value, d.label) for d in allowed]  # pyright: ignore[reportAttributeAccessIssue]
+        self.chosen: Route | None = None
+        chosen = route or self._route_from_data()
+        if chosen:
+            self._choose(chosen)
         if not self.is_bound:
-            entered = IndoorAscent.objects.order_by("created_at", "id")
-            last = entered.filter(session=session).last() or entered.last()
-            if last:
-                if not self.chosen or last.discipline in dict(
-                    self.fields["discipline"].choices  # pyright: ignore[reportAttributeAccessIssue]
-                ):
-                    self.fields["discipline"].initial = last.discipline
-                if not self.chosen:
-                    self.fields["gym"].initial = last.route.gym.name
-                    self.fields["route_type"].initial = last.route.route_type
-                    self.fields["grade"].choices = grade_choices(last.route.route_type)  # pyright: ignore[reportAttributeAccessIssue]
+            self._set_blank_defaults()
+            self._default_to_last_ascent()
+        self._narrow()
 
+    @property
+    def place_field(self) -> forms.BoundField:
+        return self[self.place_name]
+
+    def _choose(self, route: Route) -> None:
+        """Log against this existing Route."""
+        self.chosen = route
+        # The chosen Route already has its grade; ignore any stale posted value.
+        self.fields["grade"] = forms.CharField(required=False)
+        self.fields["route"].initial = route.pk
+        allowed = self.ascent_model.disciplines_by_route_type[
+            RouteType(route.route_type)
+        ]
+        self.fields["discipline"].choices = discipline_choices(allowed)  # pyright: ignore[reportAttributeAccessIssue]
+
+    def _set_blank_defaults(self) -> None:
+        """Starting values for when there is no earlier Ascent of this kind."""
+
+    def _default_to_last_ascent(self) -> None:
+        """Start from the last Ascent of this kind, preferring this Session's."""
+        entered = self.ascent_model.objects.order_by("created_at", "id")  # pyright: ignore[reportAttributeAccessIssue]
+        last = entered.filter(session=self.session).last() or entered.last()
+        if not last:
+            return
+        if last.discipline in dict(self.fields["discipline"].choices):  # pyright: ignore[reportAttributeAccessIssue]
+            self.fields["discipline"].initial = last.discipline
+        if not self.chosen:
+            self.fields[self.place_name].initial = last.route.place.name  # pyright: ignore[reportAttributeAccessIssue]
+            self.fields["route_type"].initial = last.route.route_type  # pyright: ignore[reportAttributeAccessIssue]
+            self.fields["grade"].choices = grade_choices(last.route.route_type)  # pyright: ignore[reportAttributeAccessIssue]
+
+    def _narrow(self) -> None:
         shown = (
             self.data.get("discipline", "")
             if self.is_bound
             else self.fields["discipline"].initial or ""
         )
-        narrow_results(self, shown)
+        narrow_results(self, shown, self.ascent_model)
 
-    def _route_from_data(self) -> IndoorRoute | None:
-        return route_by_id(self.data.get("route") if self.is_bound else None)
+    def _route_from_data(self) -> Route | None:
+        if not self.is_bound:
+            return None
+        return route_by_id(self.route_model, self.data.get("route"))
+
+    def existing_route(self, place_name: str, name: str) -> Route | None:
+        """A Route that a new one of this name would duplicate, if names are unique."""
+        return None
+
+    def _offer_existing(self, route: Route) -> None:
+        """Refuse a duplicate Route, choosing the existing one for a second try."""
+        data = self.data.copy()  # pyright: ignore[reportAttributeAccessIssue]
+        data["route"] = str(route.pk)
+        self._choose(route)
+        message = (
+            f"{route.name} ({route.grade}) already exists at {route.place}. "  # pyright: ignore[reportAttributeAccessIssue]
+            "It is now chosen: check the Ascent and add it again."
+        )
+        choices = self.fields["discipline"].choices  # pyright: ignore[reportAttributeAccessIssue]
+        if data.get("discipline") not in dict(choices):
+            self.fields["discipline"].choices = [("", "---------"), *choices]  # pyright: ignore[reportAttributeAccessIssue]
+            data["discipline"] = data["result"] = ""
+            message += " Choose the Discipline and Result again."
+        self.data = data
+        self._narrow()
+        self.add_error(None, message)
+
+    def _new_route(self, cleaned: dict) -> Route | None:
+        """The unsaved Route described by the form, or None after adding errors."""
+        place_name = cleaned[self.place_name].strip()
+        name = cleaned["name"].strip()
+        if not place_name:
+            self.add_error(self.place_name, f"{self.place_label} is required.")
+        if not name:
+            self.add_error("name", "Route name is required.")
+        if not cleaned["route_type"]:
+            self.add_error("route_type", "Choose a Route type.")
+        if self.errors:
+            return None
+        duplicate = self.existing_route(place_name, name)
+        if duplicate:
+            self._offer_existing(duplicate)
+            return None
+        place = self.place_model.objects.filter(name__iexact=place_name).first()  # pyright: ignore[reportAttributeAccessIssue]
+        route = self.route_model(
+            name=name,
+            grade=cleaned["grade"],
+            grade_system=cleaned["grade_system"],
+            route_type=cleaned["route_type"],
+            **{self.place_name: place or self.place_model(name=place_name)},
+        )
+        try:
+            route.clean()
+        except ValidationError as error:
+            self._add_model_errors(error)
+            return None
+        return route
+
+    def _add_model_errors(self, error: ValidationError) -> None:
+        for field, messages in error.message_dict.items():
+            self.add_error(field if field in self.fields else None, messages)
 
     def clean(self):
         cleaned = super().clean() or {}
         if self.errors:
             return cleaned
-        route = self.chosen
-        self._gym: Gym | None = None
+        route = self.chosen or self._new_route(cleaned)
         if route is None:
-            gym_name = cleaned["gym"].strip()
-            name = cleaned["name"].strip()
-            if not gym_name:
-                self.add_error("gym", "Gym is required.")
-            if not name:
-                self.add_error("name", "Route name is required.")
-            if not cleaned["route_type"]:
-                self.add_error("route_type", "Choose top-rope, sport or boulder.")
-            if self.errors:
-                return cleaned
-            self._gym = Gym.objects.filter(name__iexact=gym_name).first()
-            route = IndoorRoute(
-                name=name,
-                grade=cleaned["grade"],
-                grade_system=cleaned["grade_system"],
-                route_type=cleaned["route_type"],
-                gym=self._gym or Gym(name=gym_name),
-            )
-            try:
-                route.clean()
-            except ValidationError as error:
-                for field, messages in error.message_dict.items():
-                    self.add_error(field if field in self.fields else None, messages)
-                return cleaned
+            return cleaned
         self._route = route
-        self._ascent = IndoorAscent(
+        self._ascent = self.ascent_model(
             session=self.session,
             route=route,
-            date=cleaned["date"],
-            discipline=cleaned["discipline"],
-            result=cleaned["result"],
-            rests=cleaned["rests"],
-            notes=cleaned["notes"],
+            **{
+                field: cleaned[field]
+                for field in (
+                    "date",
+                    "discipline",
+                    "result",
+                    "rests",
+                    "notes",
+                    *self.extra_ascent_fields,
+                )
+            },
         )
         try:
             self._ascent.clean()
         except ValidationError as error:
-            for field, messages in error.message_dict.items():
-                self.add_error(field if field in self.fields else None, messages)
+            self._add_model_errors(error)
         return cleaned
 
-    def save(self) -> IndoorAscent:
+    def save(self) -> Ascent:
         with transaction.atomic():
             if self._route.pk is None:
-                self._gym = self._gym or Gym.objects.named(self._route.gym.name)
-                self._route.gym = self._gym
+                place = self._route.place  # pyright: ignore[reportAttributeAccessIssue]
+                if place.pk is None:
+                    place = self.place_model.objects.named(place.name)  # pyright: ignore[reportAttributeAccessIssue]
+                    setattr(self._route, self.place_name, place)
                 self._route.save()
-            self._ascent.route = self._route
+            self._ascent.route = self._route  # pyright: ignore[reportAttributeAccessIssue]
             self._ascent.save()
         return self._ascent
+
+
+class IndoorAscentForm(AscentForm):
+    """Names are not unique within a Gym, so a new Route is never matched to an
+    existing one by name: the athlete picks a search match instead."""
+
+    place_model = Gym
+    route_model = IndoorRoute
+    ascent_model = IndoorAscent
+    route_type_choices = INDOOR_ROUTE_TYPE_CHOICES
+
+
+class OutdoorAscentForm(AscentForm):
+    """A Route name is unique within its Crag, so a repeat means that Route."""
+
+    place_model = Crag
+    route_model = OutdoorRoute
+    ascent_model = OutdoorAscent
+    route_type_choices = OUTDOOR_ROUTE_TYPE_CHOICES
+    extra_ascent_fields = ("climbed_with",)
+
+    climbed_with = forms.CharField(max_length=200, required=False)
+
+    def _set_blank_defaults(self) -> None:
+        """Make the Discipline and grades match the Route type first shown."""
+        if self.chosen:
+            return
+        route_type = RouteType(self.route_type_choices[0][0])
+        allowed = self.ascent_model.disciplines_by_route_type[route_type]
+        self.fields["discipline"].initial = allowed[0]
+        self.fields["grade"].choices = grade_choices(route_type)  # pyright: ignore[reportAttributeAccessIssue]
+
+    def existing_route(self, place_name: str, name: str) -> Route | None:
+        return (
+            OutdoorRoute.objects.alias(key=Lower("name"))
+            .filter(crag__name__iexact=place_name, key=Lower(Value(name)))
+            .select_related("crag")
+            .first()
+        )
+
+
+ASCENT_FORMS: dict[str, type[AscentForm]] = {
+    form.ascent_model.kind: form for form in (IndoorAscentForm, OutdoorAscentForm)
+}
+
+
+def ascent_form_class(kind: str) -> type[AscentForm]:
+    """The quick-add form for a kind of Ascent; indoor unless told otherwise."""
+    return ASCENT_FORMS.get(kind, IndoorAscentForm)
+
+
+def default_kind(session: Session) -> str:
+    """The kind last logged, preferring this Session's; indoor when there is none."""
+    for scope in ({"session": session}, {}):
+        latest = [
+            ascent
+            for form in ASCENT_FORMS.values()
+            if (
+                ascent := form.ascent_model.objects.filter(**scope)  # pyright: ignore[reportAttributeAccessIssue]
+                .order_by("created_at", "id")
+                .last()
+            )
+        ]
+        if latest:
+            return max(latest, key=lambda ascent: ascent.created_at).kind
+    return IndoorAscent.kind
 
 
 class AscentEditForm(forms.ModelForm):
@@ -277,8 +448,10 @@ class AscentEditForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        allowed = DISCIPLINES_BY_ROUTE_TYPE[RouteType(self.instance.route.route_type)]
-        self.fields["discipline"].choices = [(d.value, d.label) for d in allowed]  # pyright: ignore[reportAttributeAccessIssue]
+        allowed = self.instance.disciplines_by_route_type[
+            RouteType(self.instance.route.route_type)
+        ]
+        self.fields["discipline"].choices = discipline_choices(allowed)  # pyright: ignore[reportAttributeAccessIssue]
         # Blank would silently reset the date to the Session's start.
         self.fields["date"].required = True
         self.fields["date"].widget.attrs.update(
@@ -291,6 +464,7 @@ class AscentEditForm(forms.ModelForm):
             self.data.get("discipline", "")
             if self.is_bound
             else self.instance.discipline,
+            type(self.instance),
         )
 
 
