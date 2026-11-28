@@ -13,6 +13,16 @@ urlpatterns = [
     path("sessions/<int:pk>/routes/search/", views.route_search, name="route_search"),
     path("ascents/<int:pk>/edit/", views.ascent_edit, name="ascent_edit"),
     path("ascents/<int:pk>/delete/", views.ascent_delete, name="ascent_delete"),
+    path(
+        "outdoor-ascents/<int:pk>/edit/",
+        views.outdoor_ascent_edit,
+        name="outdoor_ascent_edit",
+    ),
+    path(
+        "outdoor-ascents/<int:pk>/delete/",
+        views.outdoor_ascent_delete,
+        name="outdoor_ascent_delete",
+    ),
     path("sessions/<int:pk>/edit/", views.session_edit, name="session_edit"),
     path("sessions/<int:pk>/delete/", views.session_delete, name="session_delete"),
     path("routes/<int:pk>/edit/", views.route_edit, name="route_edit"),

@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import IntegrityError, models, transaction
 from django.db.models.functions import Lower
+from django.urls import reverse
 
 from .grades import GRADES_BY_SYSTEM
 
@@ -17,6 +18,15 @@ class ActivityType(models.TextChoices):
     MOUNTAINEERING = "mountaineering", "Mountaineering"
     RUNNING = "running", "Running"
     WALKING = "walking", "Walking"
+
+
+def _distinct_places(ascents) -> list:
+    """The places of these Ascents' Routes, once each, ordered by name.
+
+    Prefetch `Session.ASCENT_PREFETCH` before reading this for many Sessions.
+    """
+    places = {ascent.route.place for ascent in ascents}
+    return sorted(places, key=lambda place: place.name.lower())
 
 
 class Session(models.Model):
@@ -62,12 +72,13 @@ class Session(models.Model):
 
     @property
     def gyms(self) -> list["Gym"]:
-        """The distinct Gyms of this Session's Ascents, by name.
+        """The distinct Gyms of this Session's Ascents, by name."""
+        return _distinct_places(self.ascents.all())  # pyright: ignore[reportAttributeAccessIssue]
 
-        Prefetch `ascents__route__gym` before reading this for many Sessions.
-        """
-        gyms = {a.route.gym for a in self.ascents.all()}  # pyright: ignore[reportAttributeAccessIssue]
-        return sorted(gyms, key=lambda gym: gym.name.lower())
+    @property
+    def crags(self) -> list["Crag"]:
+        """The distinct Crags of this Session's Ascents, by name."""
+        return _distinct_places(self.outdoor_ascents.all())  # pyright: ignore[reportAttributeAccessIssue]
 
     def clean(self) -> None:
         if self.skip_date_checks or self.date is None:
@@ -275,11 +286,17 @@ class Route(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    edit_url_name: ClassVar[str]
+
     class Meta:
         abstract = True
 
     def __str__(self) -> str:
         return self.name
+
+    @property
+    def edit_url(self) -> str:
+        return reverse(self.edit_url_name, args=[self.pk])
 
     def save(self, *args, **kwargs):
         self.apply_default_grade_system()
@@ -304,6 +321,8 @@ class Route(models.Model):
 
 class IndoorRoute(Route):
     """A Route at a Gym. Names repeat after resets, so they are not unique."""
+
+    edit_url_name = "route_edit"
 
     route_type = models.CharField(max_length=10, choices=INDOOR_ROUTE_TYPE_CHOICES)
     gym = models.ForeignKey(Gym, on_delete=models.PROTECT, related_name="routes")
@@ -353,6 +372,8 @@ class Aspect(models.TextChoices):
 class OutdoorRoute(Route):
     """A Route at a Crag. Its name is unique within the Crag, ignoring case."""
 
+    edit_url_name = "outdoor_route_edit"
+
     route_type = models.CharField(max_length=10, choices=OUTDOOR_ROUTE_TYPE_CHOICES)
     crag = models.ForeignKey(Crag, on_delete=models.PROTECT, related_name="routes")
     first_ascensionist = models.CharField(max_length=200, blank=True)
@@ -400,6 +421,8 @@ class Ascent(models.Model):
     """
 
     kind: ClassVar[str]
+    # The prefix of this kind's edit and delete URL names.
+    url_prefix: ClassVar[str]
     disciplines_by_route_type: ClassVar[dict[RouteType, list[Discipline]]]
     results_by_discipline: ClassVar[dict[Discipline, list[Result]]]
 
@@ -415,6 +438,14 @@ class Ascent(models.Model):
     class Meta:
         abstract = True
         ordering = ["date", "created_at", "id"]
+
+    @property
+    def edit_url(self) -> str:
+        return reverse(f"{self.url_prefix}ascent_edit", args=[self.pk])
+
+    @property
+    def delete_url(self) -> str:
+        return reverse(f"{self.url_prefix}ascent_delete", args=[self.pk])
 
     def clean_date(self, session: Session) -> dict[str, str]:
         """Default the date to the Session's start; it must lie within its dates."""
@@ -457,6 +488,7 @@ class Ascent(models.Model):
 
 class IndoorAscent(Ascent):
     kind = "indoor"
+    url_prefix = ""
     disciplines_by_route_type = INDOOR_DISCIPLINES_BY_ROUTE_TYPE
     results_by_discipline = INDOOR_RESULTS_BY_DISCIPLINE
 
@@ -473,6 +505,7 @@ class IndoorAscent(Ascent):
 
 class OutdoorAscent(Ascent):
     kind = "outdoor"
+    url_prefix = "outdoor_"
     disciplines_by_route_type = OUTDOOR_DISCIPLINES_BY_ROUTE_TYPE
     results_by_discipline = OUTDOOR_RESULTS_BY_DISCIPLINE
 
