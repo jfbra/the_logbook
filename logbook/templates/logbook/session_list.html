@@ -6,6 +6,7 @@
   <div class="actions">
     <a class="button primary" href="{% url 'session_create' %}">Log a Session</a>
     <a class="button" href="{% url 'gym_list' %}">Gyms</a>
+    <a class="button" href="{% url 'crag_list' %}">Crags</a>
     <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">Sign out</button></form>
   </div>
   {% if sessions %}

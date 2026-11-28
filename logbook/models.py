@@ -76,9 +76,9 @@ class Session(models.Model):
                 )
 
 
-class GymManager(models.Manager["Gym"]):
-    def named(self, name: str) -> "Gym":
-        """The Gym with this name (ignoring case), created if it does not exist."""
+class PlaceManager[P: "Place"](models.Manager[P]):
+    def named(self, name: str) -> P:
+        """The place with this name (ignoring case), created if it does not exist."""
         name = name.strip()
         existing = self.filter(name__iexact=name).first()
         if existing:
@@ -91,24 +91,38 @@ class GymManager(models.Manager["Gym"]):
             return self.get(name__iexact=name)
 
 
-class Gym(models.Model):
-    """A climbing gym. Created by name alone; the rest is filled in later."""
+class Place(models.Model):
+    """Somewhere Routes are (abstract). Created by name alone; the rest follows."""
 
-    objects = GymManager()
+    objects = PlaceManager()
 
     name = models.CharField(max_length=200)
-    city = models.CharField(max_length=100, blank=True)
     country = models.CharField(max_length=100, blank=True)
-    website = models.URLField(blank=True)
 
     class Meta:
+        abstract = True
         ordering = [Lower("name"), "id"]
         constraints = [
-            models.UniqueConstraint(Lower("name"), name="gym_name_unique_ignoring_case")
+            models.UniqueConstraint(
+                Lower("name"), name="%(class)s_name_unique_ignoring_case"
+            )
         ]
 
     def __str__(self) -> str:
         return self.name
+
+
+class Gym(Place):
+    """An indoor climbing venue that holds Indoor Routes."""
+
+    city = models.CharField(max_length=100, blank=True)
+    website = models.URLField(blank=True)
+
+
+class Crag(Place):
+    """An outdoor climbing area that holds Outdoor Routes."""
+
+    location = models.CharField(max_length=200, blank=True)
 
 
 class RouteType(models.TextChoices):
