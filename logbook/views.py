@@ -169,7 +169,9 @@ def _route_form_view(
             # Its own transaction, so the page can still query after a failure.
             with transaction.atomic():
                 form.save()
-        except IntegrityError:
+        except IntegrityError as error:
+            if "outdoorroute_name_unique_per_crag" not in str(error):
+                raise
             # A concurrent request took the name between validation and save.
             form.add_error(None, "A Route with this name already exists at this Crag.")
         else:

@@ -1,6 +1,7 @@
 import datetime
 
 import pytest
+from django.db import IntegrityError
 from django.test import Client
 
 from logbook.forms import OutdoorRouteEditForm
@@ -277,3 +278,29 @@ def test_session_ascent_list_links_to_the_route_edit_page(
     ).content.decode()
 
     assert url(ascent.route) in html
+
+
+def test_the_grade_is_chosen_from_the_list_for_its_system(
+    signed_in_client: Client, crag: Crag
+):
+    route = make_route(crag, grade_system="french", grade="6a")
+
+    page = get(signed_in_client, url(route)).content.decode()
+
+    assert '<select name="grade"' in page
+    assert '<option value="6a" selected>' in page
+    assert '<option value="6a+">' in page
+    assert page.count('hx-get="/grades/options/"') == 2
+
+
+def test_an_unrelated_save_failure_is_not_reported_as_a_duplicate_name(
+    signed_in_client: Client, crag: Crag, monkeypatch: pytest.MonkeyPatch
+):
+    def fail(self, *args, **kwargs):
+        raise IntegrityError("some other constraint")
+
+    route = make_route(crag)
+    monkeypatch.setattr(OutdoorRoute, "save", fail)
+
+    with pytest.raises(IntegrityError, match="some other constraint"):
+        post(signed_in_client, url(route), form_data(route))
