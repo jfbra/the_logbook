@@ -36,6 +36,12 @@ class Session(models.Model):
     # old value, which must not be compared with the new one.
     skip_date_checks = False
 
+    # What `all_ascents` reads; prefetch it before reading many Sessions.
+    ASCENT_PREFETCH: ClassVar = (
+        "ascents__route__gym",
+        "outdoor_ascents__route__crag",
+    )
+
     class Meta:
         ordering = ["-date", "-id"]
 
@@ -47,6 +53,12 @@ class Session(models.Model):
     @property
     def last_date(self) -> datetime.date:
         return self.end_date or self.date
+
+    @property
+    def all_ascents(self) -> list["Ascent"]:
+        """Indoor and outdoor Ascents together, in date then entry order."""
+        ascents = [*self.ascents.all(), *self.outdoor_ascents.all()]  # pyright: ignore[reportAttributeAccessIssue]
+        return sorted(ascents, key=lambda a: (a.date, a.created_at, a.pk))
 
     @property
     def gyms(self) -> list["Gym"]:
@@ -65,9 +77,11 @@ class Session(models.Model):
                 {"end_date": "The end date cannot be before the start date."}
             )
         if self.pk:
-            outside = self.ascents.exclude(  # pyright: ignore[reportAttributeAccessIssue]
-                date__range=(self.date, self.last_date)
-            ).count()
+            dates = (self.date, self.last_date)
+            outside = sum(
+                ascents.exclude(date__range=dates).count()
+                for ascents in (self.ascents, self.outdoor_ascents)  # pyright: ignore[reportAttributeAccessIssue]
+            )
             if outside:
                 raise ValidationError(
                     f"{outside} Ascent{'s' if outside != 1 else ''} would fall "
@@ -132,11 +146,20 @@ class Crag(Place):
 class RouteType(models.TextChoices):
     TOP_ROPE = "top_rope", "Top-rope"
     SPORT = "sport", "Sport"
+    TRAD = "trad", "Trad"
     BOULDER = "boulder", "Boulder"
 
 
-INDOOR_ROUTE_TYPES = [RouteType.TOP_ROPE, RouteType.SPORT, RouteType.BOULDER]
-INDOOR_ROUTE_TYPE_CHOICES = [(t.value, t.label) for t in INDOOR_ROUTE_TYPES]
+def _route_type_choices(*types: RouteType) -> list[tuple[str, str]]:
+    return [(t.value, str(t.label)) for t in types]
+
+
+INDOOR_ROUTE_TYPE_CHOICES = _route_type_choices(
+    RouteType.TOP_ROPE, RouteType.SPORT, RouteType.BOULDER
+)
+OUTDOOR_ROUTE_TYPE_CHOICES = _route_type_choices(
+    RouteType.SPORT, RouteType.TRAD, RouteType.BOULDER
+)
 
 
 class GradeSystem(models.TextChoices):
@@ -150,6 +173,7 @@ DEFAULT_GRADE_SYSTEM = {
     RouteType.BOULDER: GradeSystem.V,
     RouteType.TOP_ROPE: GradeSystem.EWBANK,
     RouteType.SPORT: GradeSystem.EWBANK,
+    RouteType.TRAD: GradeSystem.EWBANK,
 }
 
 
@@ -157,27 +181,44 @@ class Discipline(models.TextChoices):
     BOULDER = "boulder", "Boulder"
     TOP_ROPE = "top_rope", "Top-rope"
     SPORT = "sport", "Sport"
+    TRAD = "trad", "Trad"
+    SECOND = "second", "Second"
 
 
 class Result(models.TextChoices):
     ONSIGHT = "onsight", "Onsight"
     FLASH = "flash", "Flash"
     REDPOINT = "redpoint", "Redpoint"
+    PINKPOINT = "pinkpoint", "Pinkpoint"
+    CLEAN = "clean", "Clean"
     DOGGED = "dogged", "Dogged"
+    LEAD_SOLO = "lead_solo", "Lead solo"
+    ROPED_SOLO = "roped_solo", "Roped solo"
     WORKING = "working", "Working"
+    RETREAT = "retreat", "Retreat"
     ATTEMPT = "attempt", "Attempt"
     DAB = "dab", "Dab"
     REPEAT = "repeat", "Repeat"
     TICK = "tick", "Tick"
 
 
-DISCIPLINES_BY_ROUTE_TYPE = {
+# The first Discipline listed for a Route type is the one offered by default.
+INDOOR_DISCIPLINES_BY_ROUTE_TYPE = {
     RouteType.BOULDER: [Discipline.BOULDER],
     RouteType.TOP_ROPE: [Discipline.TOP_ROPE],
     RouteType.SPORT: [Discipline.SPORT, Discipline.TOP_ROPE],
 }
 
-RESULTS_BY_DISCIPLINE = {
+OUTDOOR_DISCIPLINES_BY_ROUTE_TYPE = {
+    RouteType.BOULDER: [Discipline.BOULDER],
+    # A sport Route can be led on gear; a trad Route cannot be led on bolts.
+    RouteType.SPORT: [
+        Discipline.SPORT, Discipline.TRAD, Discipline.SECOND, Discipline.TOP_ROPE,
+    ],
+    RouteType.TRAD: [Discipline.TRAD, Discipline.SECOND, Discipline.TOP_ROPE],
+}  # fmt: skip
+
+INDOOR_RESULTS_BY_DISCIPLINE = {
     Discipline.BOULDER: [
         Result.ONSIGHT, Result.FLASH, Result.WORKING, Result.ATTEMPT, Result.DAB,
         Result.TICK, Result.REPEAT,
@@ -189,6 +230,27 @@ RESULTS_BY_DISCIPLINE = {
     Discipline.SPORT: [
         Result.ONSIGHT, Result.FLASH, Result.REDPOINT, Result.DOGGED, Result.WORKING,
         Result.ATTEMPT, Result.TICK,
+    ],
+}  # fmt: skip
+
+_OUTDOOR_LEAD_RESULTS = [
+    Result.ONSIGHT, Result.FLASH, Result.REDPOINT, Result.PINKPOINT, Result.DOGGED,
+    Result.LEAD_SOLO, Result.WORKING, Result.RETREAT, Result.ATTEMPT, Result.TICK,
+]  # fmt: skip
+OUTDOOR_RESULTS_BY_DISCIPLINE = {
+    Discipline.BOULDER: [
+        Result.ONSIGHT, Result.FLASH, Result.WORKING, Result.ATTEMPT, Result.DAB,
+        Result.TICK,
+    ],
+    Discipline.TOP_ROPE: [
+        Result.ONSIGHT, Result.FLASH, Result.CLEAN, Result.DOGGED, Result.ROPED_SOLO,
+        Result.ATTEMPT, Result.TICK,
+    ],
+    Discipline.SPORT: _OUTDOOR_LEAD_RESULTS,
+    Discipline.TRAD: _OUTDOOR_LEAD_RESULTS,
+    Discipline.SECOND: [
+        Result.ONSIGHT, Result.FLASH, Result.CLEAN, Result.DOGGED, Result.ATTEMPT,
+        Result.TICK,
     ],
 }  # fmt: skip
 
@@ -254,6 +316,10 @@ class IndoorRoute(Route):
     )
     area = models.CharField(max_length=100, blank=True)
 
+    @property
+    def place(self) -> Gym:
+        return self.gym
+
     def clean(self) -> None:
         errors: dict[str, str | list[str]] = {}
         try:
@@ -271,11 +337,37 @@ class IndoorRoute(Route):
             raise ValidationError(errors)
 
 
+class OutdoorRoute(Route):
+    """A Route at a Crag. Its name is unique within the Crag, ignoring case."""
+
+    route_type = models.CharField(max_length=10, choices=OUTDOOR_ROUTE_TYPE_CHOICES)
+    crag = models.ForeignKey(Crag, on_delete=models.PROTECT, related_name="routes")
+
+    class Meta(Route.Meta):
+        abstract = False
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                "crag",
+                name="outdoorroute_name_unique_per_crag_ignoring_case",
+            )
+        ]
+
+    @property
+    def place(self) -> Crag:
+        return self.crag
+
+
 class Ascent(models.Model):
     """Shared fields and rules of one attempt-or-completion of a Route (abstract).
 
-    Concrete subclasses add `session` and `route`.
+    Concrete subclasses add `session` and `route`, and say which Disciplines suit
+    each Route type and which Results suit each Discipline.
     """
+
+    kind: ClassVar[str]
+    disciplines_by_route_type: ClassVar[dict[RouteType, list[Discipline]]]
+    results_by_discipline: ClassVar[dict[Discipline, list[Result]]]
 
     # Blank means "the Session's start date": see `clean_date`.
     date = models.DateField(blank=True)
@@ -300,13 +392,13 @@ class Ascent(models.Model):
 
     def clean_discipline_result_rests(self, route: Route) -> dict[str, str]:
         errors: dict[str, str] = {}
-        allowed = DISCIPLINES_BY_ROUTE_TYPE.get(RouteType(route.route_type), [])
+        allowed = self.disciplines_by_route_type.get(RouteType(route.route_type), [])
         if self.discipline not in allowed:
             errors["discipline"] = (
                 f"{self.get_discipline_display()} does not suit a "  # pyright: ignore[reportAttributeAccessIssue]
                 f"{route.get_route_type_display().lower()} Route."  # pyright: ignore[reportAttributeAccessIssue]
             )
-        elif self.result not in RESULTS_BY_DISCIPLINE[Discipline(self.discipline)]:
+        elif self.result not in self.results_by_discipline[Discipline(self.discipline)]:
             errors["result"] = (
                 f"{self.get_result_display()} is not a result for "  # pyright: ignore[reportAttributeAccessIssue]
                 f"{self.get_discipline_display().lower()}."  # pyright: ignore[reportAttributeAccessIssue]
@@ -317,8 +409,23 @@ class Ascent(models.Model):
             errors["rests"] = "Rests must be a positive whole number."
         return errors
 
+    def save(self, *args, **kwargs):
+        if self.date is None:
+            self.date = self.session.date  # pyright: ignore[reportAttributeAccessIssue]
+        super().save(*args, **kwargs)
+
+    def clean(self) -> None:
+        errors = self.clean_date(self.session)  # pyright: ignore[reportAttributeAccessIssue]
+        errors.update(self.clean_discipline_result_rests(self.route))  # pyright: ignore[reportAttributeAccessIssue]
+        if errors:
+            raise ValidationError(errors)
+
 
 class IndoorAscent(Ascent):
+    kind = "indoor"
+    disciplines_by_route_type = INDOOR_DISCIPLINES_BY_ROUTE_TYPE
+    results_by_discipline = INDOOR_RESULTS_BY_DISCIPLINE
+
     session = models.ForeignKey(
         Session, on_delete=models.CASCADE, related_name="ascents"
     )
@@ -329,13 +436,19 @@ class IndoorAscent(Ascent):
     class Meta(Ascent.Meta):
         abstract = False
 
-    def save(self, *args, **kwargs):
-        if self.date is None:
-            self.date = self.session.date
-        super().save(*args, **kwargs)
 
-    def clean(self) -> None:
-        errors = self.clean_date(self.session)
-        errors.update(self.clean_discipline_result_rests(self.route))
-        if errors:
-            raise ValidationError(errors)
+class OutdoorAscent(Ascent):
+    kind = "outdoor"
+    disciplines_by_route_type = OUTDOOR_DISCIPLINES_BY_ROUTE_TYPE
+    results_by_discipline = OUTDOOR_RESULTS_BY_DISCIPLINE
+
+    session = models.ForeignKey(
+        Session, on_delete=models.CASCADE, related_name="outdoor_ascents"
+    )
+    route = models.ForeignKey(
+        OutdoorRoute, on_delete=models.PROTECT, related_name="ascents"
+    )
+    climbed_with = models.CharField(max_length=200, blank=True)
+
+    class Meta(Ascent.Meta):
+        abstract = False
