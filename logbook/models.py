@@ -1,4 +1,5 @@
 import datetime
+from typing import ClassVar
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -94,8 +95,6 @@ class PlaceManager[P: "Place"](models.Manager[P]):
 class Place(models.Model):
     """Somewhere Routes are (abstract). Created by name alone; the rest follows."""
 
-    objects = PlaceManager()
-
     name = models.CharField(max_length=200)
     country = models.CharField(max_length=100, blank=True)
 
@@ -115,12 +114,17 @@ class Place(models.Model):
 class Gym(Place):
     """An indoor climbing venue that holds Indoor Routes."""
 
+    # Declared per model so that queries are typed as this kind of place.
+    objects: ClassVar[PlaceManager["Gym"]] = PlaceManager()
+
     city = models.CharField(max_length=100, blank=True)
     website = models.URLField(blank=True)
 
 
 class Crag(Place):
     """An outdoor climbing area that holds Outdoor Routes."""
+
+    objects: ClassVar[PlaceManager["Crag"]] = PlaceManager()
 
     location = models.CharField(max_length=200, blank=True)
 
