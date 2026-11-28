@@ -3,11 +3,14 @@ from django.db.models import Count, ProtectedError, prefetch_related_objects
 from django.http import HttpRequest, HttpResponse
 from django.views.decorators.http import require_POST
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 
 from .forms import (
     AscentEditForm,
     AscentForm,
+    CragForm,
     GymForm,
+    PlaceForm,
     RouteEditForm,
     SessionForm,
     grade_choices,
@@ -15,7 +18,7 @@ from .forms import (
     route_by_id,
     routes_at,
 )
-from .models import Gym, IndoorAscent, IndoorRoute, Session
+from .models import Crag, Gym, IndoorAscent, IndoorRoute, Place, Session
 from .weekly import weekly_totals
 
 
@@ -149,43 +152,79 @@ def gym_list(request: HttpRequest) -> HttpResponse:
     return render(request, "logbook/gym_list.html", {"gyms": Gym.objects.all()})
 
 
-def _gym_form_view(
-    request: HttpRequest, title: str, gym: Gym | None = None
+def _place_form_view(
+    request: HttpRequest,
+    form_class: type[PlaceForm],
+    title: str,
+    place: Place | None = None,
 ) -> HttpResponse:
-    form = GymForm(request.POST or None, instance=gym)
+    kind = form_class._meta.model.__name__.lower()  # pyright: ignore[reportOptionalMemberAccess]
+    form = form_class(request.POST or None, instance=place)
     if request.method == "POST" and form.is_valid():
         try:
             form.save()
         except IntegrityError:
             # A concurrent request took the name between validation and save.
-            form.add_error("name", "A Gym with that name already exists.")
+            form.add_error("name", f"A {kind.title()} with that name already exists.")
         else:
-            return redirect("gym_list")
-    context = {"form": form, "title": title, "gym": gym}
-    return render(request, "logbook/gym_form.html", context)
+            return redirect(f"{kind}_list")
+    context = {
+        "form": form,
+        "title": title,
+        "list_url": reverse(f"{kind}_list"),
+        "delete_url": reverse(f"{kind}_delete", args=[place.pk]) if place else "",
+    }
+    return render(request, "logbook/place_form.html", context)
 
 
-def gym_create(request: HttpRequest) -> HttpResponse:
-    return _gym_form_view(request, "Add a Gym")
-
-
-def gym_edit(request: HttpRequest, pk: int) -> HttpResponse:
-    return _gym_form_view(request, "Edit Gym", get_object_or_404(Gym, pk=pk))
-
-
-def gym_delete(request: HttpRequest, pk: int) -> HttpResponse:
-    gym = get_object_or_404(Gym, pk=pk)
+def _place_delete_view(request: HttpRequest, place: Place) -> HttpResponse:
+    kind = type(place).__name__
     refused = False
     if request.method == "POST":
         try:
-            gym.delete()
+            place.delete()
         except ProtectedError:
             refused = True
         else:
-            return redirect("gym_list")
-    context = {"gym": gym, "refused": refused}
+            return redirect(f"{kind.lower()}_list")
+    context = {
+        "place": place,
+        "kind": kind,
+        "refused": refused,
+        "list_url": reverse(f"{kind.lower()}_list"),
+    }
     status = 409 if refused else 200
-    return render(request, "logbook/gym_confirm_delete.html", context, status=status)
+    return render(request, "logbook/place_confirm_delete.html", context, status=status)
+
+
+def gym_create(request: HttpRequest) -> HttpResponse:
+    return _place_form_view(request, GymForm, "Add a Gym")
+
+
+def gym_edit(request: HttpRequest, pk: int) -> HttpResponse:
+    gym = get_object_or_404(Gym, pk=pk)
+    return _place_form_view(request, GymForm, "Edit Gym", gym)
+
+
+def gym_delete(request: HttpRequest, pk: int) -> HttpResponse:
+    return _place_delete_view(request, get_object_or_404(Gym, pk=pk))
+
+
+def crag_list(request: HttpRequest) -> HttpResponse:
+    return render(request, "logbook/crag_list.html", {"crags": Crag.objects.all()})
+
+
+def crag_create(request: HttpRequest) -> HttpResponse:
+    return _place_form_view(request, CragForm, "Add a Crag")
+
+
+def crag_edit(request: HttpRequest, pk: int) -> HttpResponse:
+    crag = get_object_or_404(Crag, pk=pk)
+    return _place_form_view(request, CragForm, "Edit Crag", crag)
+
+
+def crag_delete(request: HttpRequest, pk: int) -> HttpResponse:
+    return _place_delete_view(request, get_object_or_404(Crag, pk=pk))
 
 
 def grade_options(request: HttpRequest) -> HttpResponse:

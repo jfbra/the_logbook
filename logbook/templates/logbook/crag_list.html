@@ -1,0 +1,26 @@
+{% extends "logbook/base.html" %}
+{% block title %}Crags - The Logbook{% endblock %}
+{% block content %}
+  <h1>Crags</h1>
+  <div class="actions">
+    <a class="button primary" href="{% url 'crag_create' %}">Add a Crag</a>
+    <a class="button" href="{% url 'session_list' %}">Sessions</a>
+  </div>
+  {% if crags %}
+    <table>
+      <thead><tr><th>Name</th><th>Location</th><th>Country</th><th></th></tr></thead>
+      <tbody>
+      {% for crag in crags %}
+        <tr>
+          <td data-label="Name">{{ crag.name }}</td>
+          <td data-label="Location">{{ crag.location }}</td>
+          <td data-label="Country">{{ crag.country }}</td>
+          <td><a class="button" href="{% url 'crag_edit' crag.pk %}">Edit</a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No Crags yet.</p>
+  {% endif %}
+{% endblock %}

@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from .grades import GRADES_BY_SYSTEM
 from .models import (
+    Crag,
     DEFAULT_GRADE_SYSTEM,
     DISCIPLINES_BY_ROUTE_TYPE,
     Discipline,
@@ -336,14 +337,27 @@ class RouteEditForm(forms.ModelForm):
         return route_type
 
 
-class GymForm(forms.ModelForm):
+class PlaceForm(forms.ModelForm):
+    """Names are unique among places of the same kind, ignoring case."""
+
+    def clean_name(self) -> str:
+        name = self.cleaned_data["name"].strip()
+        model = self._meta.model
+        clash = model.objects.filter(name__iexact=name).exclude(pk=self.instance.pk)  # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]
+        if clash.exists():
+            raise ValidationError(
+                f"A {model.__name__} called {clash.first()} already exists."  # pyright: ignore[reportOptionalMemberAccess]
+            )
+        return name
+
+
+class GymForm(PlaceForm):
     class Meta:
         model = Gym
         fields = ["name", "city", "country", "website"]
 
-    def clean_name(self) -> str:
-        name = self.cleaned_data["name"].strip()
-        clash = Gym.objects.filter(name__iexact=name).exclude(pk=self.instance.pk)
-        if clash.exists():
-            raise ValidationError(f"A Gym called {clash.first()} already exists.")
-        return name
+
+class CragForm(PlaceForm):
+    class Meta:
+        model = Crag
+        fields = ["name", "location", "country"]

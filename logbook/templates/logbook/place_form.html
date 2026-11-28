@@ -7,8 +7,8 @@
     {{ form.as_p }}
     <div class="actions">
       <button class="primary" type="submit">Save</button>
-      <a class="button" href="{% url 'gym_list' %}">Cancel</a>
-      {% if gym %}<a class="button" href="{% url 'gym_delete' gym.pk %}">Delete</a>{% endif %}
+      <a class="button" href="{{ list_url }}">Cancel</a>
+      {% if delete_url %}<a class="button" href="{{ delete_url }}">Delete</a>{% endif %}
     </div>
   </form>
 {% endblock %}
