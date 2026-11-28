@@ -1,4 +1,4 @@
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError, prefetch_related_objects
 from django.http import HttpRequest, HttpResponse
 from django.views.decorators.http import require_POST
@@ -9,6 +9,8 @@ from .forms import (
     AscentEditForm,
     CragForm,
     GymForm,
+    IndoorRouteEditForm,
+    OutdoorRouteEditForm,
     PlaceForm,
     RouteEditForm,
     SessionForm,
@@ -19,7 +21,7 @@ from .forms import (
     route_by_id,
     routes_at,
 )
-from .models import Crag, Gym, IndoorAscent, IndoorRoute, Place, Session
+from .models import Crag, Gym, IndoorAscent, Place, Session
 from .weekly import weekly_totals
 
 
@@ -157,13 +159,31 @@ def ascent_delete(request: HttpRequest, pk: int) -> HttpResponse:
     return render(request, "logbook/ascent_confirm_delete.html", {"ascent": ascent})
 
 
-def route_edit(request: HttpRequest, pk: int) -> HttpResponse:
-    route = get_object_or_404(IndoorRoute.objects.select_related("gym"), pk=pk)
-    form = RouteEditForm(request.POST or None, instance=route)
+def _route_form_view(
+    request: HttpRequest, form_class: type[RouteEditForm], pk: int, list_name: str
+) -> HttpResponse:
+    route = get_object_or_404(form_class._meta.model, pk=pk)  # pyright: ignore[reportArgumentType]
+    form = form_class(request.POST or None, instance=route)
     if request.method == "POST" and form.is_valid():
-        form.save()
-        return redirect("gym_list")
-    return render(request, "logbook/route_form.html", {"form": form, "route": route})
+        try:
+            # Its own transaction, so the page can still query after a failure.
+            with transaction.atomic():
+                form.save()
+        except IntegrityError:
+            # A concurrent request took the name between validation and save.
+            form.add_error(None, "A Route with this name already exists at this Crag.")
+        else:
+            return redirect(list_name)
+    context = {"form": form, "list_url": reverse(list_name)}
+    return render(request, "logbook/route_form.html", context)
+
+
+def route_edit(request: HttpRequest, pk: int) -> HttpResponse:
+    return _route_form_view(request, IndoorRouteEditForm, pk, "gym_list")
+
+
+def outdoor_route_edit(request: HttpRequest, pk: int) -> HttpResponse:
+    return _route_form_view(request, OutdoorRouteEditForm, pk, "crag_list")
 
 
 def gym_list(request: HttpRequest) -> HttpResponse:
